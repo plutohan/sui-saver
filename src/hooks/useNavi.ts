@@ -1263,8 +1263,69 @@ export function useFlashloanWithdraw() {
 		}) => {
 			if (!account?.address) throw new Error("Wallet not connected")
 
-			const withdrawAmountRaw = parseAmount(withdrawAmount, decimals)
-			const repayAmountRaw = parseAmount(repayAmount, decimals)
+			// Fetch fresh position data to get actual current debt (with interest)
+			const freshStates = await getLendingState(account.address, {
+				env: "prod",
+			})
+			// eslint-disable-next-line @typescript-eslint/no-explicit-any
+			const freshPosition = freshStates.find(
+				(s: any) =>
+					(s.coinType ?? s.pool?.coinType ?? "") === coinType
+			)
+
+			// Use actual on-chain borrow balance if available
+			let actualRepayRaw = parseAmount(repayAmount, decimals)
+			if (freshPosition) {
+				// eslint-disable-next-line @typescript-eslint/no-explicit-any
+				const actualBorrowRaw = BigInt(
+					Math.floor(
+						parseFloat((freshPosition as any).borrowBalance ?? "0")
+					)
+				)
+
+				// If user requested close to actual debt (within 2%), use actual debt
+				// This handles the case where MAX was clicked but interest accrued
+				const requestedNum = Number(actualRepayRaw)
+				const actualNum = Number(actualBorrowRaw)
+				const ratio =
+					actualNum > 0 ? requestedNum / actualNum : Infinity
+
+				if (ratio >= 0.98 && ratio <= 1.02 && actualBorrowRaw > 0) {
+					// User likely intended full repay, use actual debt
+					actualRepayRaw = actualBorrowRaw
+					console.log(
+						`Using actual borrow balance for full repay: ${actualBorrowRaw}`
+					)
+				} else if (actualRepayRaw > actualBorrowRaw && actualBorrowRaw > 0) {
+					// User requested more than debt, cap to actual
+					actualRepayRaw = actualBorrowRaw
+					console.log(
+						`Capping repay to actual borrow: ${actualBorrowRaw}`
+					)
+				}
+				console.log(
+					`Fresh borrow balance: ${actualBorrowRaw}, final repay: ${actualRepayRaw}`
+				)
+			}
+
+			let withdrawAmountRaw = parseAmount(withdrawAmount, decimals)
+			const repayAmountRaw = actualRepayRaw
+
+			// Also check actual supply and cap if needed
+			if (freshPosition) {
+				// eslint-disable-next-line @typescript-eslint/no-explicit-any
+				const actualSupplyRaw = BigInt(
+					Math.floor(
+						parseFloat((freshPosition as any).supplyBalance ?? "0")
+					)
+				)
+				if (withdrawAmountRaw > actualSupplyRaw && actualSupplyRaw > 0) {
+					withdrawAmountRaw = actualSupplyRaw
+					console.log(
+						`Capping withdraw to actual supply: ${actualSupplyRaw}`
+					)
+				}
+			}
 
 			// Fetch Pool Configuration
 			const pools = await getPools({ env: "prod" })
@@ -1401,14 +1462,14 @@ export function useRefreshData() {
 	const [isRefreshing, setIsRefreshing] = useState(false)
 
 	const refresh = useCallback(async () => {
-		console.log("Hard refreshing all Navi data (2s stabilization delay)...")
+		console.log("Refreshing all Navi data...")
 		setIsRefreshing(true)
 		try {
-			// Clear cache to show loading states and avoid stale data
-			queryClient.removeQueries({ queryKey: ["navi"] })
-
-			// Wait 2 seconds for RPC consistency/indexing
-			await new Promise((resolve) => setTimeout(resolve, 2000))
+			// Force refetch all navi queries
+			await queryClient.refetchQueries({
+				queryKey: ["navi"],
+				type: "active",
+			})
 		} finally {
 			setIsRefreshing(false)
 		}

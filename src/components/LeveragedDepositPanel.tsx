@@ -165,9 +165,14 @@ export function LeveragedDepositPanel({
 			// Apply an overall 95% buffer to the resulting amount for extra safety
 			max2 = Math.max(0, globalMax2 * 0.95)
 		} else {
-			// For "MAX" withdraw/repay, we use the raw strings/formats from the position to be safe
-			max1 = assetSupplied
-			max2 = assetBorrowed
+			// For "MAX" withdraw/repay:
+			// - Repay MAX should add a small buffer (0.5%) to cover interest accrual
+			// - Withdraw MAX should be slightly less to ensure flashloan can be repaid
+			const INTEREST_BUFFER = 1.005 // 0.5% buffer for interest accrual
+			const WITHDRAW_SAFETY = 0.999 // 0.1% safety margin
+
+			max2 = assetBorrowed * INTEREST_BUFFER // Repay slightly more to cover interest
+			max1 = assetSupplied * WITHDRAW_SAFETY // Withdraw slightly less for safety
 		}
 
 		return {
